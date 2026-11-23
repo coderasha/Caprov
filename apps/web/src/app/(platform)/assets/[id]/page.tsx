@@ -28,7 +28,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import type { DocumentType, OwnershipType } from '@privateassetz/types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BrowserProvider, Contract, solidityPackedKeccak256 } from 'ethers';
-import { ArrowLeft, Building2, CalendarDays, CheckCircle2, Download, FileText, Landmark, MapPin, ScanSearch, Share2, Sparkles, Upload } from 'lucide-react';
+import { ArrowLeft, Building2, CalendarDays, CheckCircle2, ChevronDown, ChevronUp, Download, Eye, FileText, Folder, Landmark, MapPin, ScanSearch, Search, Share2, Sparkles, Upload } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -62,6 +62,28 @@ function folderNameForType(type: DocumentType) {
     default:
       return 'Other Documents';
   }
+}
+
+function folderDescription(type: DocumentType) {
+  const descriptions: Partial<Record<DocumentType, string>> = {
+    TITLE_DEED: 'Ownership documents, title deed, sale deed, conveyance deed, etc.',
+    PURCHASE_AGREEMENT: 'Agreement to purchase, booking agreement, allotment letter, etc.',
+    VALUATION_MEMO: 'Valuation reports, valuer certificate, supporting analysis, etc.',
+    SALE_AGREEMENT: 'Agreement for sale, transfer documents, etc.',
+    ENCUMBRANCE_CERTIFICATE: 'Encumbrance certificate, charge details, lien records, etc.',
+    KYC: 'Identity and address proof of owner(s) / entity.',
+    INSURANCE: 'Insurance policy, coverage details, premium receipts, etc.',
+    FINANCIAL_STATEMENT: 'Financial statements, asset-related statements, etc.',
+    CAP_TABLE: 'Shareholding pattern, equity structure, transaction history, etc.',
+    LPA: 'Land record extracts, mutation, RoR, khata, survey, etc.',
+  };
+  return descriptions[type] ?? 'Any other relevant documents.';
+}
+
+function formatFileSize(bytes: number) {
+  if (!bytes) return '—';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface DocumentNetworkStatus {
@@ -109,8 +131,10 @@ export default function AssetDetailPage() {
   const roles = useAuthStore((state) => state.roles);
   const bankerOnly = roles.includes('BANKER') && !roles.some((role) => ['ORG_ADMIN', 'ANALYST', 'PLATFORM_ADMIN', 'BUYER'].includes(role));
   const requestedTab = searchParams.get('tab')?.toLowerCase();
-  const initialTab = requestedTab === 'documents' ? 'Documents' : 'Overview';
+  const initialTab = requestedTab === 'overview' ? 'Overview' : 'Documents';
   const [tab, setTab] = useState<(typeof tabs)[number]>(initialTab);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+  const [documentSearch, setDocumentSearch] = useState('');
   const [owner, setOwner] = useState({
     holderName: '',
     ownershipType: 'LEGAL' as OwnershipType,
@@ -589,100 +613,41 @@ export default function AssetDetailPage() {
       ) : null}
 
       {tab === 'Documents' ? (
-        <div className="grid gap-6 lg:grid-cols-[1fr_0.9fr]">
-          <Card className="p-6">
-            <h2 className="text-lg font-semibold">Document folders</h2>
-            <p className="mt-2 text-sm text-[var(--muted)]">
-              Every upload is filed into the matching category folder. Reusing the same filename in the
-              same folder creates a new version and preserves all older versions.
-            </p>
+        <div className="grid gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(20rem,.95fr)]">
+          <Card className="overflow-hidden p-0">
+            <div className="border-b border-[var(--line)] px-5 py-4">
+              <div className="flex gap-3"><span className="grid h-9 w-9 place-items-center rounded-lg bg-[var(--gold-soft)] text-[var(--gold)]"><Folder size={19} fill="currentColor" /></span><div><h2 className="text-base font-semibold text-[var(--ink)]">Document folders</h2><p className="mt-1 max-w-xl text-xs leading-5 text-[var(--muted)]">Every upload is filed into its matching category folder. Reusing a filename creates a new version and preserves the complete audit trail.</p></div></div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--paper)]/35 px-5 py-3">
+              <div className="flex flex-wrap gap-2"><Badge tone="ink" className="normal-case tracking-normal">All ({folders.reduce((total, folder) => total + folder.documentCount, 0)})</Badge><Badge tone="ok" className="normal-case tracking-normal">Verified ({folders.filter((folder) => folder.entries.every((entry) => entry.documentStatus === 'READY')).length})</Badge><Badge tone="warn" className="normal-case tracking-normal">Under review ({folders.filter((folder) => folder.entries.some((entry) => entry.documentStatus !== 'READY')).length})</Badge></div>
+              <label className="relative min-w-[13rem] flex-1 sm:max-w-xs"><Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" /><input value={documentSearch} onChange={(event) => setDocumentSearch(event.target.value)} placeholder="Search documents or folders…" className="h-9 w-full rounded-lg border border-[var(--line)] bg-white pl-9 pr-3 text-xs outline-none transition focus:border-[var(--gold)]" /></label>
+            </div>
             {docsTreeQuery.isLoading ? (
-              <p className="mt-4 text-sm text-[var(--muted)]">Loading document folders…</p>
+              <p className="px-5 py-5 text-sm text-[var(--muted)]">Loading document folders…</p>
             ) : null}
             {docsTreeQuery.isError ? (
-              <p className="mt-4 text-sm text-[var(--muted)]">
+              <p className="px-5 py-3 text-xs text-[var(--muted)]">
                 Using document folders built from the asset’s saved document list.
               </p>
             ) : null}
-            <div className="mt-4 space-y-4">
-              {folders.map((folder) => (
-                <div key={folder.type} className="rounded-2xl border border-[var(--line)] px-4 py-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="font-medium">{folder.folderName}</p>
-                      <p className="mt-1 text-xs text-[var(--muted)]">
-                        {folder.documentCount} current document{folder.documentCount === 1 ? '' : 's'} ·{' '}
-                        {folder.totalVersions} stored version{folder.totalVersions === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                    <Badge>{documentTypeLabel[folder.type]}</Badge>
-                  </div>
-                  {folder.entries.length ? (
-                    <div className="mt-3 space-y-3">
-                      {folder.entries.map((entry) => (
-                        <div key={entry.id} className="rounded-xl bg-[var(--paper)]/70 px-3 py-3">
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <Link href={`/documents/${entry.id}`} className="font-medium underline">
-                                {entry.name}
-                              </Link>
-                              <p className="mt-1 text-xs text-[var(--muted)]">
-                                Current version v{entry.currentVersion} · {entry.versionCount} total version
-                                {entry.versionCount === 1 ? '' : 's'}
-                              </p>
-                              <p className="mt-1 text-xs text-[var(--muted)]">
-                                {entry.originalFilename} · Uploaded {formatDateTime(entry.uploadedAt)}
-                                {entry.uploadedBy ? ` · By ${entry.uploadedBy}` : ''}
-                              </p>
-                            </div>
-                            <div className="flex flex-wrap gap-2">
-                              <Badge tone="ink">{entry.status}</Badge>
-                              <Badge tone={entry.documentStatus === 'READY' ? 'ok' : 'warn'}>
-                                {entry.documentStatus}
-                              </Badge>
-                              <Badge tone={anchorTone(entry.anchorStatus)}>
-                                {entry.anchorStatus?.replaceAll('_', ' ') ?? 'Pending anchor'}
-                              </Badge>
-                            </div>
-                          </div>
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            {entry.versions.map((version) => (
-                              <Link key={version.id} href={`/documents/${version.id}`}>
-                                <Badge tone={version.versionStatus === 'CURRENT' ? 'ink' : 'muted'}>
-                                  v{version.version} {version.versionStatus === 'CURRENT' ? 'Current' : 'Previous'}
-                                </Badge>
-                              </Link>
-                            ))}
-                          </div>
-                          {canWalletAnchor && entry.anchorStatus !== 'BLOCKCHAIN_ANCHORED' ? (
-                            <Button
-                              className="mt-3"
-                              variant="secondary"
-                              disabled={walletBusy || recordAnchor.isPending}
-                              onClick={() => void anchorDocumentVersionsSequentially(entry.versions)}
-                            >
-                              {walletBusy || recordAnchor.isPending
-                                ? 'Preparing MetaMask…'
-                                : entry.versionCount > 1
-                                  ? `Anchor pending versions through v${entry.currentVersion}`
-                                  : `Anchor v${entry.currentVersion} on ${network?.chainName ?? selectedBlockchainNetwork().chainName}`}
-                            </Button>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="mt-3 text-sm text-[var(--muted)]">No documents in this folder yet.</p>
-                  )}
-                </div>
-              ))}
+            <div className="space-y-2 px-3 py-3">
+              {folders.filter((folder) => `${folder.folderName} ${folder.entries.map((entry) => entry.name).join(' ')}`.toLowerCase().includes(documentSearch.toLowerCase())).map((folder) => {
+                const expanded = folder.type in openFolders ? openFolders[folder.type] : folder.entries.length > 0;
+                const isReady = folder.entries.length > 0 && folder.entries.every((entry) => entry.documentStatus === 'READY');
+                return <section key={folder.type} className="overflow-hidden rounded-xl border border-[var(--line)] bg-white">
+                  <button type="button" onClick={() => setOpenFolders((current) => ({ ...current, [folder.type]: !expanded }))} className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-[var(--paper)]/70">
+                    <span className="grid h-7 w-7 place-items-center rounded-md bg-[var(--gold-soft)] text-[var(--gold)]"><Folder size={16} fill="currentColor" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-[var(--ink)]">{folder.folderName}</span><span className="block truncate text-[11px] text-[var(--muted)]">{folderDescription(folder.type)}</span></span><Badge className="normal-case tracking-normal">{folder.documentCount} document{folder.documentCount === 1 ? '' : 's'}</Badge>{folder.documentCount ? <Badge tone={isReady ? 'ok' : 'warn'} className="hidden normal-case tracking-normal sm:inline-flex">{isReady ? 'Verified' : 'Under review'}</Badge> : null}{expanded ? <ChevronUp size={16} className="text-[var(--muted)]" /> : <ChevronDown size={16} className="text-[var(--muted)]" />}
+                  </button>
+                  {expanded ? <div className="border-t border-[var(--line)] bg-[var(--paper)]/35 px-3 py-1.5">{folder.entries.length ? <div className="privateassetz-scroll"><table className="w-full min-w-[640px] text-left text-xs"><thead className="text-[10px] uppercase tracking-wide text-[var(--muted)]"><tr><th className="px-2 py-2 font-medium">Document</th><th className="px-2 py-2 font-medium">Version</th><th className="px-2 py-2 font-medium">Uploaded on</th><th className="px-2 py-2 font-medium">Status</th><th className="px-2 py-2 text-right font-medium">Actions</th></tr></thead><tbody>{folder.entries.map((entry) => <tr key={entry.id} className="border-t border-[var(--line)]/70"><td className="px-2 py-2"><Link href={`/documents/${entry.id}`} className="inline-flex max-w-[18rem] items-center gap-2 truncate font-medium text-[var(--ink)] hover:text-[var(--gold)]"><FileText size={15} className="shrink-0 text-red-500" />{entry.name}</Link><span className="ml-2 text-[10px] text-[var(--muted)]">{formatFileSize(entry.versions[0]?.sizeBytes ?? 0)}</span></td><td className="px-2 py-2"><Badge tone="muted" className="normal-case tracking-normal">v{entry.currentVersion}</Badge></td><td className="px-2 py-2 text-[var(--muted)]">{formatDateTime(entry.uploadedAt)}</td><td className="px-2 py-2"><Badge tone={entry.documentStatus === 'READY' ? 'ok' : 'warn'} className="normal-case tracking-normal">{entry.documentStatus === 'READY' ? 'Verified' : entry.documentStatus}</Badge></td><td className="px-2 py-2"><div className="flex justify-end gap-1"><Link aria-label={`View ${entry.name}`} href={`/documents/${entry.id}`} className="rounded p-1 text-[var(--muted)] hover:bg-white hover:text-[var(--ink)]"><Eye size={15} /></Link><a aria-label={`Download ${entry.name}`} href={`/api/documents/${entry.id}/file`} className="rounded p-1 text-[var(--muted)] hover:bg-white hover:text-[var(--ink)]"><Download size={15} /></a></div></td></tr>)}</tbody></table></div> : <p className="px-2 py-3 text-xs text-[var(--muted)]">No documents in this folder yet.</p>}</div> : null}
+                </section>;
+              })}
               {!docsTreeQuery.isLoading && !folders.length ? (
-                <p className="text-sm text-[var(--muted)]">No document folders found for this asset yet.</p>
+                <p className="px-2 py-5 text-sm text-[var(--muted)]">No document folders found for this asset yet.</p>
               ) : null}
             </div>
           </Card>
-          {!bankerOnly ? <Card className="p-6">
-            <h2 className="text-lg font-semibold">Upload and anchor</h2>
+          {!bankerOnly ? <Card className="h-fit p-5 xl:sticky xl:top-5">
+            <h2 className="text-base font-semibold">Upload and anchor</h2>
             <form
               className="mt-4 grid gap-3"
               onSubmit={(event) => void handleDocumentSubmit(event)}
