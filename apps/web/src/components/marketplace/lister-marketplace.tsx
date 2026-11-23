@@ -116,7 +116,7 @@ export function ListerMarketplace() {
   const canList = roles.some((role) =>
     ['ORG_ADMIN', 'ANALYST', 'PLATFORM_ADMIN'].includes(role),
   );
-  const { address: connectedWallet = '', network: selectedNetwork } = useWallet();
+  const { address: connectedWallet = '', network: selectedNetwork, connect, busy: walletBusy } = useWallet();
   const wallet = connectedWallet;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'danger'; text: string }>();
@@ -419,7 +419,19 @@ export function ListerMarketplace() {
                 {form.tokenizeBeforeListing && !wallet ? (
                   <div className="lister-mkt__wallet-alert">
                     <Wallet size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <p>Connect the lister MetaMask wallet above to receive the minted supply.</p>
+                    <div>
+                      <p>Connect the lister MetaMask wallet to receive the minted supply.</p>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={walletBusy}
+                        onClick={() => void connect()}
+                        className="mt-3 min-h-9 rounded-lg px-3 py-1.5 text-xs"
+                      >
+                        <Wallet size={14} />
+                        {walletBusy ? 'Connecting wallet…' : 'Connect wallet'}
+                      </Button>
+                    </div>
                   </div>
                 ) : null}
               </section>
