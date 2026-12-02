@@ -31,7 +31,8 @@ ENTITY_RE = re.compile(
     r"Fund III|Fund II|Fund))\b"
 )
 DATE_RE = re.compile(
-    rf"\b(?:\d{{1,2}}\s+(?:{MONTHS})\s+\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}})\b",
+    rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}[/.\-]\d{{1,2}}[/.\-]\d{{4}}|"
+    rf"\d{{1,2}}\s+(?:{MONTHS})\s+\d{{4}}|(?:{MONTHS})\s+\d{{1,2}},?\s+\d{{4}})\b",
     re.I,
 )
 AS_OF_RE = re.compile(
@@ -56,7 +57,7 @@ FIELD_SPECS: list[tuple[str, str, re.Pattern[str], float]] = [
         ),
         0.94,
     ),
-    ("nav", "Latest NAV", re.compile(r"(?:latest\s+nav|net asset value|nav)\s*:\s*([^\n]+)", re.I), 0.92),
+    ("nav", "Latest NAV", re.compile(r"(?:latest\s+nav|net asset value|nav)\s*(?::|-|\|)?\s+([^\n]+)", re.I), 0.92),
     (
         "purchase_price",
         "Purchase price",
@@ -144,28 +145,39 @@ def _normalize_text(raw: str) -> str:
 
 def _parse_amount(raw: str) -> tuple[float, str] | None:
     cleaned = re.sub(r"\((?:approximately|approx\.?|about)\)", "", raw, flags=re.I).strip()
-    currency_match = re.search(r"(?:(USD|EUR|GBP|SGD|INR)|(\$)|(£)|(€))", cleaned, re.I)
-    number = re.search(
-        r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?)\s*(million|billion|bn|m)?\b",
+    # A monetary fact must carry an explicit currency marker.  Without this
+    # guard, dates (for example, "30 September 2026") and other plain
+    # numbers could become an INR valuation merely because INR is the
+    # platform fallback currency.
+    money = re.search(
+        r"(?:(USD|EUR|GBP|SGD|INR)|(\$)|(£)|(€)|(₹))\s*"
+        r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+        r"(crore|lakh|million|billion|bn|m)?\b",
         cleaned,
         re.I,
     )
-    if not number:
+    if not money:
         return None
-    amount = float(number.group(1).replace(",", ""))
-    suffix = (number.group(2) or "").lower()
-    if suffix in {"million", "m"}:
+    amount = float(money.group(6).replace(",", ""))
+    suffix = (money.group(7) or "").lower()
+    if suffix == "crore":
+        amount *= 10_000_000
+    elif suffix == "lakh":
+        amount *= 100_000
+    elif suffix in {"million", "m"}:
         amount *= 1_000_000
-    if suffix in {"billion", "bn"}:
+    elif suffix in {"billion", "bn"}:
         amount *= 1_000_000_000
     # A written-out amount may follow the numeric amount in parentheses, e.g.
     # "$2,200,000 (Two Million...)". Only a suffix next to the numeric token
     # is a scale instruction.
-    if currency_match and currency_match.group(1):
-        currency = currency_match.group(1).upper()
-    elif currency_match and currency_match.group(3):
+    if money.group(1):
+        currency = money.group(1).upper()
+    elif money.group(2):
+        currency = "USD"
+    elif money.group(3):
         currency = "GBP"
-    elif currency_match and currency_match.group(4):
+    elif money.group(4):
         currency = "EUR"
     else:
         currency = "INR"
@@ -229,6 +241,26 @@ def _to_iso_date(raw: str) -> str:
         month = months[natural.group(2).lower()]
         year = int(natural.group(3))
         return datetime(year, month, day, tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    month_first = re.match(
+        rf"^({MONTHS})\s+(\d{{1,2}}),?\s+(\d{{4}})$", trimmed, re.I
+    )
+    if month_first:
+        months = {
+            "january": 1, "february": 2, "march": 3, "april": 4,
+            "may": 5, "june": 6, "july": 7, "august": 8,
+            "september": 9, "october": 10, "november": 11, "december": 12,
+        }
+        return datetime(
+            int(month_first.group(3)), months[month_first.group(1).lower()],
+            int(month_first.group(2)), tzinfo=timezone.utc,
+        ).isoformat().replace("+00:00", "Z")
+    # Supported packs are day-first. Avoid platform-locale dependent ranking.
+    numeric = re.match(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$", trimmed)
+    if numeric:
+        return datetime(
+            int(numeric.group(3)), int(numeric.group(2)), int(numeric.group(1)),
+            tzinfo=timezone.utc,
+        ).isoformat().replace("+00:00", "Z")
     return _now()
 
 
@@ -277,7 +309,9 @@ def _extract_facts(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     continue
                 fragment = match.group(0)[:180]
                 if key == "market_value" and (
-                    doc_type == "INSURANCE" or _is_non_market_value_fragment(fragment)
+                    doc_type == "INSURANCE"
+                    or _is_non_market_value_fragment(fragment)
+                    or re.search(r"per\s+sq\.?\s*ft", fragment, re.I)
                 ):
                     continue
                 if key == "nav" and re.search(r"nav statement", fragment, re.I) and not re.search(
@@ -285,6 +319,8 @@ def _extract_facts(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ):
                     continue
                 parsed = _parse_amount(value)
+                if key in {"market_value", "nav", "purchase_price"} and not parsed:
+                    continue
                 if parsed and parsed[0] <= 0:
                     continue
                 confidence = min(0.99, round(base_confidence + bonus, 2))
@@ -324,7 +360,15 @@ def _extract_facts(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if item.get("numericValue") is not None
                 and abs(item["numericValue"] - winner["numericValue"]) / winner["numericValue"] <= 0.02
             ]
-            if len(agreeing) >= 2:
+            # Consensus is evidence only when it comes from independent
+            # documents. Repeated headers/footers within one document must
+            # not increase confidence.
+            agreeing_document_ids = {
+                item["provenance"][0]["sourceDocumentId"]
+                for item in agreeing
+                if item.get("provenance")
+            }
+            if len(agreeing_document_ids) >= 2:
                 winner = {
                     **winner,
                     "confidence": min(0.99, round(winner["confidence"] + 0.03, 2)),

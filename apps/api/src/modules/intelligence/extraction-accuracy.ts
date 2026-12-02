@@ -22,7 +22,7 @@ interface Candidate extends DnaFact {
 }
 
 const DATE_RE =
-  /\b(?:\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}|\d{4}-\d{2}-\d{2})\b/gi;
+  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}|\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4})\b/gi;
 const AS_OF_RE =
   /(?:as of|valuation date|effective date|appraisal date|reporting date|date)[:\s]+([^\n]+)/i;
 
@@ -58,7 +58,10 @@ const FIELD_SPECS: FieldSpec[] = [
   {
     key: 'nav',
     label: 'Latest NAV',
-    regex: /(?:latest\s+nav|net asset value|nav)\s*:\s*([^\n]+)/gi,
+    // Table exports commonly omit the colon (for example, "NAV | USD …").
+    // The amount parser still requires a currency-marked number, so a bare
+    // "NAV Statement" heading cannot become a valuation.
+    regex: /(?:latest\s+nav|net asset value|nav)\s*(?::|-|\|)?\s+([^\n]+)/gi,
     baseConfidence: 0.92,
   },
   {
@@ -252,13 +255,15 @@ export function parseAmount(
   // numeric token is a scale instruction.
   const currency: CurrencyCode = moneyMatch[1]
     ? (moneyMatch[1].toUpperCase() as CurrencyCode)
-    : moneyMatch[3]
-      ? 'GBP'
-      : moneyMatch[4]
-        ? 'EUR'
-        : moneyMatch[5]
-          ? 'INR'
-          : 'INR';
+    : moneyMatch[2]
+      ? 'USD'
+      : moneyMatch[3]
+        ? 'GBP'
+        : moneyMatch[4]
+          ? 'EUR'
+          : moneyMatch[5]
+            ? 'INR'
+            : 'INR';
   return { amount, currency };
 }
 
@@ -318,6 +323,30 @@ export function toIsoDate(raw: string): string {
     if (month != null) {
       return new Date(Date.UTC(year, month, day)).toISOString();
     }
+  }
+  const monthFirst =
+    /^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})$/i.exec(
+      trimmed,
+    );
+  if (monthFirst) {
+    const months: Record<string, number> = {
+      january: 0, february: 1, march: 2, april: 3, may: 4, june: 5,
+      july: 6, august: 7, september: 8, october: 9, november: 10, december: 11,
+    };
+    const month = months[monthFirst[1]!.toLowerCase()];
+    if (month != null) {
+      return new Date(
+        Date.UTC(Number(monthFirst[3]), month, Number(monthFirst[2])),
+      ).toISOString();
+    }
+  }
+  // The supported document packs are day-first. Parse numeric dates without
+  // relying on the host locale so source ranking is reproducible.
+  const numeric = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/.exec(trimmed);
+  if (numeric) {
+    return new Date(
+      Date.UTC(Number(numeric[3]), Number(numeric[2]) - 1, Number(numeric[1])),
+    ).toISOString();
   }
   return new Date().toISOString();
 }
@@ -471,7 +500,12 @@ export function extractFactsAccurate(
             winner.numericValue! <=
             0.02,
       );
-      if (agreeing.length >= 2) {
+      // Only independent documents corroborate a fact. Repeated labels or
+      // table rows within a single source must not inflate confidence.
+      const agreeingDocumentIds = new Set(
+        agreeing.map((item) => item.provenance[0]?.sourceDocumentId),
+      );
+      if (agreeingDocumentIds.size >= 2) {
         winner = {
           ...winner,
           confidence: Math.min(

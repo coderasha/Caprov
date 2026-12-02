@@ -3,7 +3,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from privateassetz_intelligence.pipeline import _parse_amount, answer_copilot, run_asset_dna
+from privateassetz_intelligence.pipeline import _parse_amount, _to_iso_date, answer_copilot, run_asset_dna
 
 HARBOURVIEW = {
     "id": "ast_harbourview",
@@ -72,6 +72,17 @@ def test_written_amount_does_not_rescale_numeric_amount() -> None:
     ) == (2_200_000.0, "USD")
 
 
+def test_amount_requires_currency_and_supports_indian_scales() -> None:
+    assert _parse_amount("As of 30 September 2026") is None
+    assert _parse_amount("₹12,50,00,000") == (125_000_000.0, "INR")
+    assert _parse_amount("₹12.5 crore") == (125_000_000.0, "INR")
+
+
+def test_parses_regional_and_month_first_valuation_dates() -> None:
+    assert _to_iso_date("30/06/2026") == "2026-06-30T00:00:00Z"
+    assert _to_iso_date("June 30, 2026") == "2026-06-30T00:00:00Z"
+
+
 def test_harbourview_prefers_market_value_not_purchase_price() -> None:
     envelope = run_asset_dna(HARBOURVIEW, DOCS)
     assert envelope["valuation"]["amount"] == 92_800_000
@@ -116,6 +127,18 @@ def test_nav_preferred_for_funds() -> None:
     assert envelope["valuation"]["currency"] == "USD"
     keys = {fact["key"]: fact for fact in envelope["facts"]}
     assert keys["nav"]["value"] == "USD 48,250,000"
+
+
+def test_table_style_nav_and_numeric_as_of_date_choose_newer_mark() -> None:
+    envelope = run_asset_dna(
+        HARBOURVIEW,
+        [
+            {"id": "old", "name": "Old NAV.pdf", "type": "FINANCIAL_STATEMENT", "text": "Latest NAV | USD 40,000,000\nAs of: 31/12/2025"},
+            {"id": "new", "name": "New NAV.pdf", "type": "FINANCIAL_STATEMENT", "text": "Latest NAV USD 42,000,000\nAs of: 30/06/2026"},
+        ],
+    )
+    assert envelope["valuation"]["amount"] == 42_000_000
+    assert envelope["valuation"]["asOf"].startswith("2026-06-30")
 
 
 def test_ownership_enriched_from_proprietor() -> None:
@@ -339,6 +362,27 @@ def test_consensus_boost_across_memos() -> None:
     assert market["confidence"] >= 0.99
     assert len(market["provenance"]) > 1
     assert any("corroborated" in note.lower() for note in envelope["valuation"]["notes"])
+
+
+def test_repeated_value_in_one_document_does_not_create_consensus() -> None:
+    envelope = run_asset_dna(
+        HARBOURVIEW,
+        [
+            {
+                "id": "doc_repeated",
+                "name": "Repeated memo.pdf",
+                "type": "VALUATION_MEMO",
+                "text": (
+                    "Market value: GBP 50,000,000\n"
+                    "Market value: GBP 50,000,000\n"
+                    "As of: 1 June 2026"
+                ),
+            }
+        ],
+    )
+    market = next(fact for fact in envelope["facts"] if fact["key"] == "market_value")
+    assert market["confidence"] == 0.99
+    assert len(market["provenance"]) == 1
 
 
 def test_ocr_normalization_and_omv_synonym() -> None:
